@@ -131,6 +131,19 @@ test('Claude generation timeout reads current settings and closes the timed-out 
   t.mock.timers.tick(60_000); await nextRejected;
 });
 
+test('discovery preserves the latest resolved Fable alias alongside older releases', async () => {
+  const { provider } = fixture({ models: [
+    { ...model, resolvedModel: 'claude-fable-8-2', displayName: 'Fable 8.2' },
+    { ...model, value: 'claude-fable-8-1', resolvedModel: 'claude-fable-8-1' },
+  ] });
+  const listed = await provider.models();
+  assert.deepEqual(listed.map(({ id, resolvedModel }) => ({ id, resolvedModel })), [
+    { id: 'fable', resolvedModel: 'claude-fable-8-2' },
+    { id: 'claude-fable-8-1', resolvedModel: 'claude-fable-8-1' },
+  ]);
+  assert.equal(listed.find(item => item.id === 'fable').label, 'Fable 8.2');
+});
+
 test('the isolated-check marker disables even an explicitly resolvable Claude executable', t => {
   const keys = ['CRITTER_CHECK_MARKER', 'CRITTER_CLAUDE_EXECUTABLE'];
   const previous = Object.fromEntries(keys.map(key => [key, process.env[key]]));
