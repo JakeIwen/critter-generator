@@ -60,9 +60,9 @@ function generationCard(state) {
   return `<article class="card settings-card">
     <h2>Generation model</h2>
     <form id="settings-form" class="settings-form">
-      <label for="settings-model"><span class="settings-label-row">Model${signInNotice(state) ? `<button type="button" id="settings-sign-in-info" class="info-hint" aria-label="About sign-in billing" aria-expanded="${state.noticeOpen ? 'true' : 'false'}" aria-controls="settings-sign-in-notice">i</button>` : ''}</span><select id="settings-model"${busy || !hasModels ? ' disabled' : ''}>
+      <div class="settings-model-field"><div class="settings-label-row"><label for="settings-model">Model</label>${signInNotice(state) ? `<button type="button" id="settings-sign-in-info" class="info-hint" aria-label="About sign-in billing" aria-expanded="${state.noticeOpen ? 'true' : 'false'}" aria-controls="settings-sign-in-notice">i</button>` : ''}</div><select id="settings-model"${busy || !hasModels ? ' disabled' : ''}>
         ${modelGroups(state)}
-      </select></label><p id="settings-sign-in-notice" class="settings-note" role="note"${state.noticeOpen ? '' : ' hidden'}>${escape(signInNotice(state))}</p><div id="settings-reasons">${reasons}</div>
+      </select></div><p id="settings-sign-in-notice" class="settings-note" role="note"${state.noticeOpen ? '' : ' hidden'}>${escape(signInNotice(state))}</p><div id="settings-reasons">${reasons}</div>
       <label for="settings-effort"${efforts.length ? '' : ' hidden'}>Effort<select id="settings-effort"${busy || !efforts.length ? ' disabled' : ''}>
         ${efforts.map(effort => option(effort, effortLabel(effort), effort === state.draft.effort)).join('')}
       </select></label>

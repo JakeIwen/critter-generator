@@ -129,6 +129,9 @@ test('Settings labels each group with its sign-in lane and explains billing thro
   assert.match(section.innerHTML, /<optgroup label="Codex via ChatGPT sign-in">/);
   assert.match(section.innerHTML, /<optgroup label="Claude subscription sign-in"><option value="" disabled>Claude is not signed in/);
   assert.match(section.innerHTML, /id="settings-sign-in-notice"[^>]* hidden>API grants do not apply/);
+  // The info control is a sibling of the model label, not inside it, so the select's accessible name stays "Model".
+  assert.match(section.innerHTML, /<label for="settings-model">Model<\/label><button type="button" id="settings-sign-in-info"[^>]*aria-label="About sign-in billing"/);
+  assert.doesNotMatch(section.innerHTML, /<label[^>]*>(?:(?!<\/label>).)*settings-sign-in-info/s);
   section.onclick({ target: { closest: selector => selector === '#settings-sign-in-info' ? {} : null } });
   assert.match(section.innerHTML, /aria-expanded="true"/);
   assert.doesNotMatch(section.innerHTML, /id="settings-sign-in-notice"[^>]* hidden>/);
