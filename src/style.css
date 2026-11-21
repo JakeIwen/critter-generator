@@ -337,9 +337,9 @@ textarea{min-height:75px}
 .animal-choices legend{font-size:0.6875rem;font-weight:600;display:flex;align-items:center;gap:7px}
 .info-hint{display:inline-grid;place-items:center;width:0.9375rem;height:0.9375rem;border:1px solid var(--border);border-radius:50%;font-size:0.625rem;font-weight:500;color:var(--muted);cursor:help;flex-shrink:0}
 .settings-model-field{display:grid;gap:6px}
-.settings-label-row{display:flex;align-items:center;gap:14px}
+.settings-label-row{display:flex;align-items:center;gap:16px;min-height:44px}
 button.info-hint{position:relative;padding:0;background:none;font-family:inherit;cursor:pointer}
-button.info-hint::after{content:"";position:absolute;inset:-10px -10px -4px -10px}
+button.info-hint::after{content:"";position:absolute;inset:-14.5px}
 .settings-note[hidden]{display:none}
 .info-hint:focus-visible{outline:2px solid var(--accent);outline-offset:3px}
 .animal-chips{display:flex;flex-wrap:wrap;gap:4px 6px;margin-top:8px}

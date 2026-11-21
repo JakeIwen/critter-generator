@@ -3,7 +3,7 @@
 //
 // copy is all-or-nothing in intent: every target is checked before any write, and a target is
 // accepted only when it is new, empty, or already a generated picker directory (allowlisted
-// files, an optional manifest, nothing else). Files are staged beside their destination and
+// files plus the manifest, nothing else). Files are staged beside their destination and
 // renamed into place, so a symlink swapped in after the check is replaced, never followed.
 import { randomBytes } from 'node:crypto';
 import { lstat, mkdir, readdir, readFile, realpath, rename, rm, stat, writeFile } from 'node:fs/promises';
@@ -19,29 +19,33 @@ async function canonicalFiles() {
   return new Map(await Promise.all(DISTRIBUTED_FILES.map(async name => [name, await readFile(path.join(sourceDir, name))])));
 }
 
+// Validates the caller's spellings and returns them normalized once; everything after this
+// (filesystem lookups, messages, writes) uses only the returned canonical absolute paths.
 function requireTargets(targets) {
   if (!targets.length) throw new Error('at least one explicit target directory is required');
-  for (const target of targets) {
+  const canonical = targets.map(target => {
     if (!path.isAbsolute(target)) throw new Error(`target must be an absolute path: ${target}`);
-    if (path.resolve(target) !== target.replace(/(?<=.)\/+$/, '')) throw new Error(`target must be a normalized path: ${target}`);
-    if (path.parse(path.resolve(target)).root === path.resolve(target)) throw new Error(`target must not be a filesystem root: ${target}`);
-  }
-  const lowered = targets.map(target => path.resolve(target).toLowerCase());
-  if (new Set(lowered).size !== targets.length) throw new Error('duplicate target');
+    const resolved = path.resolve(target);
+    if (resolved !== target.replace(/(?<=.)\/+$/, '')) throw new Error(`target must be a normalized path: ${target}`);
+    if (path.parse(resolved).root === resolved) throw new Error(`target must not be a filesystem root: ${target}`);
+    return resolved;
+  });
+  const lowered = canonical.map(target => target.toLowerCase());
+  if (new Set(lowered).size !== canonical.length) throw new Error('duplicate target');
   for (const a of lowered) for (const b of lowered) {
     if (a !== b && b.startsWith(a + path.sep)) throw new Error(`targets overlap: ${a} contains ${b}`);
   }
+  return canonical;
 }
 
 // Walks the target's existing ancestors with lstat: no symlinks, and nothing that is, or sits
 // inside, the canonical source (compared by filesystem identity, so case aliases count too).
 async function inspectPath(target, sourceId, sourceReal) {
-  if (path.resolve(target).toLowerCase().startsWith(sourceReal.toLowerCase())
-    && (path.resolve(target).length === sourceReal.length || path.resolve(target)[sourceReal.length] === path.sep)) {
+  if (target.toLowerCase().startsWith(sourceReal.toLowerCase())
+    && (target.length === sourceReal.length || target[sourceReal.length] === path.sep)) {
     throw new Error(`target is inside the canonical source: ${target}`);
   }
   let current = path.parse(target).root;
-  const identities = [];
   let leaf = null;
   for (const segment of path.relative(current, target).split(path.sep).filter(Boolean)) {
     current = path.join(current, segment);
@@ -50,10 +54,9 @@ async function inspectPath(target, sourceId, sourceReal) {
     if (info.isSymbolicLink()) throw new Error(`target path contains a symlink: ${current}`);
     if (!info.isDirectory()) throw new Error(`target path component is not a directory: ${current}`);
     if (identity(info) === sourceId) throw new Error(`target is or is inside the canonical source: ${target}`);
-    identities.push(identity(info));
     leaf = info;
   }
-  return { exists: leaf !== null && current === target, leaf, identities };
+  return { exists: leaf !== null && current === target, leaf };
 }
 
 // A non-empty target is ours only when it holds the full file set and its own stored manifest
@@ -77,8 +80,8 @@ async function inspectContents(target) {
   if (problems.length) throw new Error(`target does not match its own manifest, refusing to overwrite (${problems.join('; ')}): ${target}`);
 }
 
-async function preflight(targets) {
-  requireTargets(targets);
+async function preflight(rawTargets) {
+  const targets = requireTargets(rawTargets);
   const sourceReal = await realpath(sourceDir);
   const sourceId = identity(await stat(sourceDir));
   const plans = [];
@@ -93,46 +96,57 @@ async function preflight(targets) {
     }
     plans.push({ target, ...found });
   }
-  return plans;
+  return { plans, sourceId, sourceReal };
 }
 
-async function stage(plan, files, manifestText, staged) {
+// Records a temp in `staged` only once this invocation created it, so cleanup never removes a
+// file it did not make (wx fails with EEXIST on a pre-existing name).
+async function stage(plan, context, files, manifestText, staged) {
   await mkdir(plan.target, { recursive: true });
-  // Directory created or swapped since the check: refuse rather than write through it.
-  const info = await lstat(plan.target);
-  if (info.isSymbolicLink() || !info.isDirectory() || (plan.exists && identity(info) !== identity(plan.leaf))) {
+  // Directory created or swapped since the check: re-run the path and contents checks on it.
+  const again = await inspectPath(plan.target, context.sourceId, context.sourceReal);
+  if (!again.exists || (plan.exists && identity(again.leaf) !== identity(plan.leaf))) {
     throw new Error(`target changed during copy: ${plan.target}`);
   }
+  await inspectContents(plan.target);
   const suffix = randomBytes(6).toString('hex');
   const outputs = [...files, [PROVENANCE_FILE, manifestText]];
   for (const [name, bytes] of outputs) {
     const temp = path.join(plan.target, `.${name}.${suffix}.tmp`);
+    try {
+      await writeFile(temp, bytes, { flag: 'wx', mode: 0o644 });
+    } catch (error) {
+      if (error.code !== 'EEXIST') staged.push([temp, path.join(plan.target, name)]);
+      throw error;
+    }
     staged.push([temp, path.join(plan.target, name)]);
-    await writeFile(temp, bytes, { flag: 'wx', mode: 0o644 });
   }
 }
 
 /** Write the allowlisted files and manifest into each target; returns the digest. */
 export async function copyPicker(targets) {
-  const plans = await preflight(targets);
+  const { plans, ...context } = await preflight(targets);
   const files = await canonicalFiles();
   const manifest = buildProvenance(files);
   const manifestText = `${JSON.stringify(manifest, null, 2)}\n`;
   const stagedAll = [];
+  const pending = () => stagedAll.filter(([temp]) => !renamed.has(temp));
+  const renamed = new Set();
   try {
-    for (const plan of plans) await stage(plan, files, manifestText, stagedAll);
+    for (const plan of plans) await stage(plan, context, files, manifestText, stagedAll);
+    // Renames replace a destination link itself instead of following it; the manifest lands last in each target.
+    // Not atomic across directories: a failure leaves already-renamed files in place.
+    for (const [temp, destination] of stagedAll) { await rename(temp, destination); renamed.add(temp); }
   } catch (error) {
-    await Promise.all(stagedAll.map(([temp]) => rm(temp, { force: true })));
+    await Promise.all(pending().map(([temp]) => rm(temp, { force: true })));
     throw error;
   }
-  // Renames replace a destination link itself instead of following it; the manifest lands last in each target.
-  for (const [temp, destination] of stagedAll) await rename(temp, destination);
   return manifest.digest;
 }
 
 /** Problems for every target: bytes must equal the canonical source, the manifest must match, no extras. */
-export async function checkPicker(targets) {
-  requireTargets(targets);
+export async function checkPicker(rawTargets) {
+  const targets = requireTargets(rawTargets);
   const sourceId = identity(await stat(sourceDir));
   const files = await canonicalFiles();
   const canonical = buildProvenance(files);

@@ -74,8 +74,10 @@ const snapshot = async target => JSON.stringify(await Promise.all((await readdir
 test('copy refuses unsafe destinations and leaves unrelated bytes untouched', async () => {
   const unrelated = dir('victim'); await mkdir(unrelated); await writeFile(path.join(unrelated, 'notes.txt'), 'keep');
   const before = await snapshot(unrelated);
-  await assert.rejects(copyPicker([unrelated]), /unrelated file/);
-  assert.equal(await snapshot(unrelated), before);
+  for (const spelling of [unrelated, `${unrelated}/`]) {
+    await assert.rejects(copyPicker([spelling]), /unrelated file/);
+    assert.equal(await snapshot(unrelated), before);
+  }
 
   const outside = dir('outside'); await mkdir(outside); await writeFile(path.join(outside, 'selection.mjs'), 'victim bytes');
   const linkedDir = dir('linked-dir'); await symlink(outside, linkedDir);
@@ -97,6 +99,22 @@ test('copy refuses unsafe destinations and leaves unrelated bytes untouched', as
 
   assert.equal((await readFile(path.join(outside, 'selection.mjs'), 'utf8')), 'victim bytes');
   assert.deepEqual(await readdir(outside), ['selection.mjs']);
+});
+
+test('a trailing slash spelling is the same directory as its normalized form', async () => {
+  const target = dir('slash');
+  await copyPicker([`${target}/`]);
+  assert.deepEqual(await checkPicker([`${target}//`]), []);
+  assert.deepEqual((await readdir(target)).sort(), [...DISTRIBUTED_FILES, PROVENANCE_FILE].sort());
+  await assert.rejects(copyPicker([target, `${target}/`]), /duplicate/);
+  await assert.rejects(copyPicker([`${source}/`]), /canonical source/);
+});
+
+test('preflight refuses a directory in place of a generated file without staging writes', async () => {
+  const target = dir('rename-fail'); await mkdir(target);
+  await mkdir(path.join(target, 'selection.mjs'));
+  await assert.rejects(copyPicker([target]));
+  assert.deepEqual(await readdir(target), ['selection.mjs']);
 });
 
 test('a destination aliasing the source by symlink or case is refused', async () => {
