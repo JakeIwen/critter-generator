@@ -6,17 +6,19 @@ import { PROVIDERS } from '../shared/generation-models.mjs';
 import { modelFailure } from './model-refusals.mjs';
 import { safeError } from './safe-error.mjs';
 import { claudeOptions, resolveClaudeExecutable } from './provider-cli.mjs';
+import { claudeSubscriptionProblem } from '../shared/model-picker/claude-subscription.mjs';
 
 // Discovery bounds the subscription handshake, not a generation turn.
 const DISCOVERY_TIMEOUT_MS = 20_000;
 // No tools are offered, so the only extra turn is the structured-output end-turn tool call.
 const MAX_TURNS = 3;
 
+// Fail closed on anything the shared classifier cannot prove is a first-party subscription sign-in.
 function subscriptionReason(account) {
-  if (account.apiProvider && account.apiProvider !== 'firstParty') return 'Claude is configured for another API provider. Use a Claude subscription sign-in on this host.';
-  if (account.apiKeySource && account.apiKeySource !== 'none') return 'Claude is using API-key billing. Use a Claude subscription sign-in on this host.';
-  if (!account.subscriptionType && (!account.tokenSource || account.tokenSource === 'none')) return 'Claude is not signed in. Sign in with a Claude subscription on this host.';
-  return null;
+  let problem;
+  try { problem = claudeSubscriptionProblem(account); }
+  catch { return 'Claude\'s sign-in could not be confirmed as a subscription. Nothing is sent until it can.'; }
+  return problem ? safeError(problem.reason) : null;
 }
 
 function listedModels(models) {
@@ -37,13 +39,40 @@ function imageType(bytes) {
   throw new Error('Claude reference images must be PNG, JPEG or WebP.');
 }
 
-async function* userPrompt(prompt, files) {
+// The gate resolves true only after the session carrying this prompt is proven a subscription sign-in.
+// A denied, aborted or closed gate ends the input without reading images or yielding anything.
+async function* userPrompt(prompt, files, admitted, readImage, signal) {
+  if (!await admitted || signal.aborted) return;
   const content = [{ type: 'text', text: prompt }];
   for (const file of files) {
-    const bytes = await readFile(file);
+    if (signal.aborted) return;
+    const bytes = await readImage(file);
+    // A close or abort during the async read must not let the prompt data out.
+    if (signal.aborted) return;
     content.push({ type: 'image', source: { type: 'base64', media_type: imageType(bytes), data: bytes.toString('base64') } });
   }
+  if (signal.aborted) return;
   yield { type: 'user', message: { role: 'user', content }, parent_tool_use_id: null };
+}
+
+// Proves the exact session, bounded by the discovery timeout and the abort signal; never rejects.
+function admitSession(session, signal, timeoutMs, onDenied) {
+  let timer, abort;
+  const stop = new Promise(resolve => {
+    abort = () => resolve('Generation cancelled.');
+    signal.addEventListener('abort', abort, { once: true });
+    timer = setTimeout(() => resolve('Claude sign-in check timed out. Nothing was sent.'), timeoutMs);
+  });
+  const check = (async () => {
+    await session.initializationResult();
+    return subscriptionReason(await session.accountInfo());
+  })().catch(() => 'Claude sign-in could not be verified. Nothing was sent.');
+  return Promise.race([check, stop]).then(reason => {
+    clearTimeout(timer); signal.removeEventListener('abort', abort);
+    if (signal.aborted && !reason) reason = 'Generation cancelled.';
+    if (reason) onDenied();
+    return reason;
+  });
 }
 
 async function readResult(session, { schema, onThread, onProgress, stage }) {
@@ -81,9 +110,9 @@ async function readResult(session, { schema, onThread, onProgress, stage }) {
 
 export class Claude {
   constructor(cwd, { query = sdkQuery, resolveExecutable = resolveClaudeExecutable,
-    getSettings = () => DEFAULT_APP_SETTINGS, discoveryTimeoutMs = DISCOVERY_TIMEOUT_MS } = {}) {
+    getSettings = () => DEFAULT_APP_SETTINGS, discoveryTimeoutMs = DISCOVERY_TIMEOUT_MS, readImage = readFile } = {}) {
     this.cwd = cwd; this.query = query; this.resolveExecutable = resolveExecutable;
-    this.getSettings = getSettings; this.discoveryTimeoutMs = discoveryTimeoutMs;
+    this.getSettings = getSettings; this.discoveryTimeoutMs = discoveryTimeoutMs; this.readImage = readImage;
     this.state = { connected: false, model: null, reason: 'Claude has not been checked yet.' };
   }
   async models() {
@@ -129,12 +158,20 @@ export class Claude {
     if (!listed) throw new Error(`Selected model ${model} is not available to this Claude account. Choose another in Settings.`);
     const effort = options.effort === undefined ? listed.defaultEffort : options.effort;
     this.state = { connected: true, model, reason: null }; this.effort = effort;
-    this.session = this.query({ prompt: userPrompt(options.prompt, options.imagePaths ?? []), options: {
+    let admit;
+    const admitted = new Promise(resolve => { admit = resolve; });
+    this.deny = () => admit(false);
+    this.session = this.query({ prompt: userPrompt(options.prompt, options.imagePaths ?? [], admitted, this.readImage, abortController.signal), options: {
       ...claudeOptions(this.cwd, this.resolveExecutable), model, ...(effort !== null ? { effort } : {}),
       systemPrompt: GENERATION_INSTRUCTIONS, maxTurns: MAX_TURNS, abortController,
       ...(options.schema ? { outputFormat: { type: 'json_schema', schema: options.schema } } : {}),
     } });
-    return readResult(this.session, options);
+    const session = this.session;
+    // A stale connect() status is not proof: this session must prove itself before it receives prompt data.
+    const denied = await admitSession(session, abortController.signal, this.discoveryTimeoutMs, () => { admit(false); session.close(); });
+    if (denied) throw new Error(denied);
+    admit(true);
+    return readResult(session, options);
   }
   async run(options) {
     if (options.image) throw new Error('Claude cannot generate images');
@@ -142,6 +179,7 @@ export class Claude {
     if (this.active) throw new Error('Claude is already generating a specimen.');
     this.active = true;
     const abortController = new AbortController();
+    this.runController = abortController;
     const { generationTimeoutMinutes } = this.getSettings();
     let timer, abort;
     const stopped = new Promise((_, reject) => {
@@ -158,10 +196,13 @@ export class Claude {
     }
     finally {
       clearTimeout(timer); options.signal?.removeEventListener('abort', abort);
-      this.session?.close(); this.session = null; this.active = false;
+      this.deny?.(); this.deny = null; this.runController = null; this.session?.close(); this.session = null; this.active = false;
     }
   }
   close() {
+    // Aborting the held run controller also covers a close during connect, before any prompt session exists.
+    this.runController?.abort();
+    this.deny?.();
     this.session?.interrupt?.().catch(() => {});
     this.session?.close(); this.probe?.close();
   }

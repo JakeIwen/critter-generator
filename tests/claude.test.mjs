@@ -8,7 +8,7 @@ import { claudeEnvironment, resolveClaudeExecutable } from '../server/provider-c
 import { GENERATION_INSTRUCTIONS } from '../shared/generation-instructions.mjs';
 
 const model = { value: 'fable', displayName: 'Fable', supportsEffort: true, supportedEffortLevels: ['low', 'high', 'max'], isDefault: true };
-function fixture({ messages = [], account = { subscriptionType: 'max', apiProvider: 'firstParty', apiKeySource: 'none' },
+function fixture({ messages = [], account = { subscriptionType: 'Claude Max', apiProvider: 'firstParty' },
   initialization, hold = false, models = [model], getSettings } = {}) {
   const calls = [], inputs = [];
   let closed = 0, interrupted = 0, entered;
@@ -89,7 +89,12 @@ test('Claude abort interrupts and closes the session even when the iterator has 
 
 test('Claude discovery rejects API billing, unsigned accounts, missing executables and times out', async () => {
   for (const [account, reason] of [[{ apiProvider: 'gateway' }, /another API provider/],
-    [{ apiKeySource: 'env', subscriptionType: 'max' }, /API-key billing/], [{}, /not signed in/]]) {
+    [{ apiProvider: 'firstParty', apiKeySource: 'env', subscriptionType: 'Claude Max' }, /API-key billing/],
+    [{ apiProvider: 'firstParty', apiKeySource: 'none', subscriptionType: 'Claude Max' }, /API-key billing/],
+    [{ apiProvider: 'firstParty', subscriptionType: 'Claude API' }, /could not be confirmed/],
+    [{ apiProvider: 'firstParty', tokenSource: 'ANTHROPIC_AUTH_TOKEN' }, /not a subscription sign-in/],
+    [{ apiProvider: 'firstParty', tokenSource: 'none' }, /not signed in/],
+    [{}, /could not be confirmed/], [null, /could not be confirmed/]]) {
     const { provider } = fixture({ account });
     await assert.rejects(provider.models(), reason); assert.equal(provider.state.connected, false);
   }
@@ -207,4 +212,98 @@ test('late Claude fallback notices preserve the replacement reply rather than cl
     { type: 'result', subtype: 'success', stop_reason: 'end_turn' },
   ] });
   assert.equal((await provider.run({ prompt: 'Describe', schema: { type: 'object' } })).text, '{"ok":true}');
+});
+
+// The per-prompt gate: the exact session that would carry the prompt must prove a subscription first.
+function gateFixture({ account, images = [], getAccount, ...rest } = {}) {
+  const reads = [];
+  let current = account ?? { subscriptionType: 'Claude Max', apiProvider: 'firstParty' };
+  const fixed = fixture({ ...rest, account: undefined, messages: [{ type: 'result', subtype: 'success', result: 'ok' }] });
+  const provider = fixed.provider;
+  const base = provider.query;
+  provider.query = call => { const session = base(call); session.accountInfo = async () => getAccount ? getAccount(call) : current; return session; };
+  provider.readImage = async file => { reads.push(file); return Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]); };
+  return { ...fixed, reads, setAccount: value => { current = value; }, images };
+}
+
+test('a prompt session whose sign-in turns unprovable receives no prompt data and reads no images', async () => {
+  const g = gateFixture();
+  assert.equal((await g.provider.run({ prompt: 'ok' })).text, 'ok');
+  assert.equal(g.inputs.length, 1);
+  for (const account of [{ apiProvider: 'firstParty', apiKeySource: 'env', subscriptionType: 'Claude Max' },
+    { apiProvider: 'bedrock' }, { apiProvider: 'firstParty', tokenSource: 'SOME_NEW_SOURCE' }, undefined, { apiProvider: 'firstParty' }]) {
+    const before = g.inputs.length, closedBefore = g.closed();
+    g.setAccount(account);
+    await assert.rejects(g.provider.run({ prompt: 'secret prompt', imagePaths: ['/fixture/a.png'] }), /subscription|signed in|confirmed|another API provider/);
+    assert.equal(g.inputs.length, before, 'no input is yielded'); assert.deepEqual(g.reads, []);
+    assert(g.closed() > closedBefore, 'the denied session is closed');
+    assert.equal(g.provider.active, false);
+  }
+});
+
+test('an accountInfo failure, hang or malformed value denies the prompt within the bounded lifetime', async () => {
+  for (const getAccount of [async () => { throw new Error('boom sk-secret'); }, () => Promise.reject(''), () => new Promise(() => {}), async () => 'not an account']) {
+    const g = gateFixture({ getAccount: (call) => call.options.model ? getAccount() : { subscriptionType: 'Claude Max', apiProvider: 'firstParty' } });
+    await assert.rejects(g.provider.run({ prompt: 'p', imagePaths: ['/fixture/a.png'] }), error => !/sk-secret/.test(error.message));
+    assert.equal(g.inputs.length, 0); assert.deepEqual(g.reads, []);
+  }
+});
+
+test('an aborted or closed run never opens the gate, even if the account would pass', async () => {
+  const controller = new AbortController();
+  const g = gateFixture({ getAccount: () => new Promise(resolve => setTimeout(() => resolve({ subscriptionType: 'Claude Max', apiProvider: 'firstParty' }), 5)) });
+  await g.provider.models();
+  const run = g.provider.run({ prompt: 'p', imagePaths: ['/fixture/a.png'], signal: controller.signal });
+  controller.abort();
+  await assert.rejects(run, /cancelled/);
+  await new Promise(resolve => setTimeout(resolve, 20));
+  assert.equal(g.inputs.length, 0); assert.deepEqual(g.reads, []);
+  const again = gateFixture({ getAccount: () => new Promise(resolve => setTimeout(() => resolve({ subscriptionType: 'Claude Max', apiProvider: 'firstParty' }), 5)) });
+  await again.provider.models();
+  const closing = again.provider.run({ prompt: 'p', imagePaths: ['/fixture/a.png'] });
+  closing.catch(() => {});
+  await new Promise(resolve => setTimeout(resolve, 1));
+  again.provider.close();
+  await closing.catch(() => {});
+  assert.equal(again.inputs.length, 0); assert.deepEqual(again.reads, []);
+});
+
+const deferred = () => { let resolve; const promise = new Promise(done => { resolve = done; }); return { promise, resolve }; };
+const PNG = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]);
+// The SDK may pull the input generator as soon as the session exists, so the fake does too.
+function eagerProvider({ initialization, readImage }) {
+  const calls = [], inputs = [];
+  const query = call => {
+    calls.push(call);
+    const pulled = (async () => { for await (const input of call.prompt) inputs.push(input); })();
+    return { initializationResult: initialization ?? (async () => ({})), accountInfo: async () => ({ subscriptionType: 'Claude Max', apiProvider: 'firstParty' }),
+      supportedModels: async () => [model], close() {}, interrupt: async () => {},
+      async *[Symbol.asyncIterator]() { await pulled; yield { type: 'result', subtype: 'success', result: 'ok' }; } };
+  };
+  return { provider: new Claude(os.tmpdir(), { query, resolveExecutable: () => '/fixture/claude', readImage }), calls, inputs };
+}
+
+test('close() during connect aborts the held run before any prompt session is created', async () => {
+  const gate = deferred(); let first = true;
+  const { provider, calls, inputs } = eagerProvider({ initialization: async () => { if (first) { first = false; await gate.promise; } },
+    readImage: async () => assert.fail('no image read') });
+  const run = provider.run({ prompt: 'p', imagePaths: ['/fixture/a.png'] });
+  run.catch(() => {});
+  await new Promise(resolve => setTimeout(resolve, 1));
+  provider.close(); gate.resolve();
+  await assert.rejects(run, /cancelled/);
+  assert.equal(calls.length, 1, 'only the discovery probe ran'); assert.deepEqual(inputs, []); assert.equal(provider.active, false);
+});
+
+test('close() while an image read is in flight yields nothing, and a closed run reads no further image', async () => {
+  const first = deferred(), reads = [];
+  const { provider, inputs } = eagerProvider({ readImage: async file => { reads.push(file); await first.promise; return PNG; } });
+  await provider.models();
+  const run = provider.run({ prompt: 'p', imagePaths: ['/fixture/a.png', '/fixture/b.png'] });
+  run.catch(() => {});
+  while (!reads.length) await new Promise(resolve => setTimeout(resolve, 1));
+  provider.close(); first.resolve();
+  await run.catch(() => {});
+  await new Promise(resolve => setTimeout(resolve, 5));
+  assert.deepEqual(reads, ['/fixture/a.png']); assert.deepEqual(inputs, []);
 });

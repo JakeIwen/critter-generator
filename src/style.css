@@ -336,6 +336,10 @@ textarea{min-height:75px}
 .animal-choices{margin:22px 0}
 .animal-choices legend{font-size:0.6875rem;font-weight:600;display:flex;align-items:center;gap:7px}
 .info-hint{display:inline-grid;place-items:center;width:0.9375rem;height:0.9375rem;border:1px solid var(--border);border-radius:50%;font-size:0.625rem;font-weight:500;color:var(--muted);cursor:help;flex-shrink:0}
+.settings-label-row{display:flex;align-items:center;gap:6px}
+button.info-hint{position:relative;padding:0;background:none;font-family:inherit;cursor:pointer}
+button.info-hint::after{content:"";position:absolute;inset:-14px}
+.settings-note[hidden]{display:none}
 .info-hint:focus-visible{outline:2px solid var(--accent);outline-offset:3px}
 .animal-chips{display:flex;flex-wrap:wrap;gap:4px 6px;margin-top:8px}
 .animal-chip{border:1px solid var(--border);border-radius:20px;padding:3px 8px;font-size:0.625rem;line-height:1.25;background:var(--surface);text-align:left;min-height:24px}

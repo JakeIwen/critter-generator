@@ -34,6 +34,10 @@ function chooseModel(state) {
   state.draft.effort = model.efforts.includes(state.draft.effort) ? state.draft.effort : model.defaultEffort ?? model.efforts[0] ?? null;
 }
 
+// The group label is the route's exact sign-in label, shown even while that provider is unavailable.
+const groupLabel = (state, id) => state.catalog.providers.find(item => item.provider === id)?.signInLabel ?? providerLabels[id];
+const signInNotice = state => state.catalog?.signInNotice ?? '';
+
 function modelGroups(state) {
   const selectedValue = joinModelValue(state.draft.provider, state.draft.model);
   return Object.values(PROVIDERS).map(id => {
@@ -43,7 +47,7 @@ function modelGroups(state) {
       const value = joinModelValue(id, model.id);
       return option(value, menuModelLabel(id, model), value === selectedValue);
     }).join('') : option('', provider?.reason || 'No models available', false, true);
-    return `<optgroup label="${escape(providerLabels[id])}">${options}</optgroup>`;
+    return `<optgroup label="${escape(groupLabel(state, id))}">${options}</optgroup>`;
   }).join('');
 }
 
@@ -52,20 +56,20 @@ function generationCard(state) {
   const hasModels = state.catalog.providers.some(provider => provider.available && provider.models.length);
   const busy = state.loading || state.refreshing || state.saving || state.app.saving;
   const reasons = (state.catalog?.providers ?? []).filter(item => !item.available)
-    .map(item => `<p class="settings-note settings-reason">${escape(providerLabels[item.provider])}: ${escape(item.reason || 'Unavailable.')}</p>`).join('');
+    .map(item => `<p class="settings-note settings-reason">${escape(item.signInLabel ?? providerLabels[item.provider])}: ${escape(item.reason || 'Unavailable.')}</p>`).join('');
   return `<article class="card settings-card">
     <h2>Generation model</h2>
     <form id="settings-form" class="settings-form">
-      <label for="settings-model">Model<select id="settings-model"${busy || !hasModels ? ' disabled' : ''}>
+      <label for="settings-model"><span class="settings-label-row">Model${signInNotice(state) ? `<button type="button" id="settings-sign-in-info" class="info-hint" aria-label="About sign-in billing" aria-expanded="${state.noticeOpen ? 'true' : 'false'}" aria-controls="settings-sign-in-notice">i</button>` : ''}</span><select id="settings-model"${busy || !hasModels ? ' disabled' : ''}>
         ${modelGroups(state)}
-      </select></label><div id="settings-reasons">${reasons}</div>
+      </select></label><p id="settings-sign-in-notice" class="settings-note" role="note"${state.noticeOpen ? '' : ' hidden'}>${escape(signInNotice(state))}</p><div id="settings-reasons">${reasons}</div>
       <label for="settings-effort"${efforts.length ? '' : ' hidden'}>Effort<select id="settings-effort"${busy || !efforts.length ? ' disabled' : ''}>
         ${efforts.map(effort => option(effort, effortLabel(effort), effort === state.draft.effort)).join('')}
       </select></label>
       <div class="settings-buttons"><button class="button primary" type="submit"${busy ? ' disabled' : ''}>${state.saving ? 'Saving…' : 'Save'}</button>
         <button id="settings-refresh" class="button secondary" type="button"${busy ? ' disabled' : ''}>${state.refreshing ? 'Refreshing…' : 'Refresh models'}</button></div>
     </form>
-    <p class="settings-note">Applies to the next job. Portraits always use Codex image generation.</p>
+    <p class="settings-note">Applies to the next job. Portraits always use Codex image generation (${escape(groupLabel(state, PROVIDERS.CODEX))}).</p>
     <p class="settings-note">Current: ${escape(modelLabel(state.selection))}</p>
     ${state.selection?.updatedAt ? `<p class="settings-note">Updated ${escape(localDateTime(state.selection.updatedAt))}</p>` : ''}
     <p class="settings-note settings-save-status" role="status">${escape(state.saved)}</p>
@@ -129,7 +133,7 @@ async function fetchModels(state, refresh, update) {
 
 export function mountSettingsPage(byId, { onError, onSaved = () => {} }) {
   const section = byId('settings');
-  const state = { catalog: null, stats: null, selection: null, draft: {}, error: '', saved: '', loading: false, refreshing: false, saving: false };
+  const state = { noticeOpen: false, catalog: null, stats: null, selection: null, draft: {}, error: '', saved: '', loading: false, refreshing: false, saving: false };
   const update = () => render(section, state);
   const fail = error => { state.error = error.message; onError(error.message); };
   state.app = createAppSettingsCard({ update, onError: fail, async onSaved() {
@@ -186,6 +190,7 @@ export function mountSettingsPage(byId, { onError, onSaved = () => {} }) {
   };
   section.onclick = event => {
     if (state.access.click(event.target)) return;
+    if (event.target.closest('#settings-sign-in-info')) { state.noticeOpen = !state.noticeOpen; update(); section.querySelector('#settings-sign-in-info')?.focus(); }
     if (event.target.closest('#settings-refresh')) void refresh();
     if (event.target.closest('#app-settings-reset')) state.app.reset();
     if (event.target.closest('#open-theme-editor')) void import('./theme-editor.js').then(editor => editor.showThemeEditor()).catch(fail);

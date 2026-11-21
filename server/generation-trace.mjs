@@ -1,4 +1,5 @@
 import { providerForStage } from '../shared/generation-models.mjs';
+import { subscriptionRoute } from '../shared/model-picker/selection.mjs';
 import { createHash } from 'node:crypto';
 import { mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
@@ -69,6 +70,8 @@ export class GenerationTrace {
       outputSchema: options.schema ?? null, imageGenerationEnabled: Boolean(options.image) };
     this.value.steps.push(step); this.save();
     try {
+      // Dispatch admits only subscription sign-in routes; anything else never reaches an executor.
+      if (!subscriptionRoute(provider)) throw new Error('This generation route is not supported.');
       if (!client) throw new Error('The selected generation provider is not configured.');
       await client.connect?.();
       step.orchestrationModel = selected ? selection.model : client.state.model;
