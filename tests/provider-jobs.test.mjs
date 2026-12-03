@@ -7,6 +7,7 @@ import { Store } from '../server/store.mjs';
 import { GenerationJobs } from '../server/generation-jobs.mjs';
 import { readTrace } from '../server/generation-trace.mjs';
 import { ModelCatalog } from '../server/model-catalog.mjs';
+import { modelFailure } from '../server/model-refusals.mjs';
 import { GENERATION_MODEL_KEY, DEFAULT_GENERATION_MODEL } from '../shared/generation-models.mjs';
 import { leglessSculpt } from './fixtures/sculpts.mjs';
 import { Settings, example } from '../shared/specimen.mjs';
@@ -177,4 +178,21 @@ test('failed edits and CAD refusals accurately report and retain the current por
   assert.deepEqual(await readFile(store.portraitFile(kept)), bytes);
   assert.deepEqual(await readFile(store.modelFile(kept, 'model.stl')), model);
   assert.equal(readTrace(store, refused.jobId).steps.find(step => step.stage === 'cad-design').responseText, reply);
+});
+
+test('a failed Claude result saves its diagnostic in the trace with credentials redacted', async t => {
+  const { store, providers, settings } = await setup(t);
+  store.setMetadata(GENERATION_MODEL_KEY, { provider: 'claude', model: 'fable', effort: 'max', updatedAt: '2026-01-01T00:00:00Z' });
+  // Same shape as server/claude.mjs builds for an error result with no assistant text: the result is both reply and failure.
+  const result = 'CLI exited: token sk-ant-oat01-fixture rejected (Bearer fixture-bearer)';
+  providers.claude.run = async () => { throw modelFailure({ provider: 'claude', stage: 'design', reply: result,
+    failure: { subtype: 'error_during_execution', stop_reason: null, errors: [], result, refusal: null, message: result } }); };
+  const jobs = new GenerationJobs({ store, providers });
+  const { jobId } = jobs.start({ settings }); await jobs.current?.promise;
+  assert.equal(store.get('jobs', jobId).status, 'failed');
+  const trace = readTrace(store, jobId), step = trace.steps.find(step => step.provider === 'claude');
+  assert.equal(step.responseText, 'CLI exited: token [redacted] rejected (Bearer [redacted]');
+  assert.equal(step.providerError.subtype, 'error_during_execution');
+  const saved = JSON.stringify(trace) + JSON.stringify(store.get('jobs', jobId));
+  assert.doesNotMatch(saved, /sk-ant-oat01-fixture|fixture-bearer/);
 });

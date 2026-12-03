@@ -44,7 +44,7 @@ function imageReferences(files, root) {
 function imageMetadata(items) {
   return (items ?? []).map(item => ({ id: item.id ?? null, status: item.status ?? null,
     revisedPrompt: item.revisedPrompt ?? null, transparentBackground: item.transparentBackground ?? null,
-    imageModel: item.model ?? null, failure: item.failure ? safeError(failureReason(item.failure)) : null, failureDetails: item.failure ?? null }));
+    imageModel: item.model ?? null, failure: item.failure ? safeError(failureReason(item.failure)) : null, failureDetails: redactCredentials(item.failure ?? null) }));
 }
 
 export class GenerationTrace {
@@ -84,7 +84,8 @@ export class GenerationTrace {
       return { ...result, provider };
     } catch (error) {
       Object.assign(step, { status: 'failed', error: safeError(error), errorCode: error.code ?? null });
-      if (error.providerResponse) Object.assign(step, { responseText: error.providerResponse.text,
+      // A failed reply can be the provider's own diagnostic (Claude reuses its result text), so redact it too.
+      if (error.providerResponse) Object.assign(step, { responseText: redactCredentials(error.providerResponse.text),
         providerError: redactCredentials(error.providerResponse.failure), images: imageMetadata(error.providerResponse.images) });
       throw error;
     } finally {
