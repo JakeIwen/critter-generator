@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { Codex, imageBytes } from '../server/codex.mjs';
+import { Codex, codexEnvironment, imageBytes } from '../server/codex.mjs';
 import { safeError } from '../server/safe-error.mjs';
 
 test('turn events only resolve the owned thread and ignore reasoning', async () => {
@@ -189,4 +189,10 @@ test('non-safety Codex turn errors keep their reason and policy text is recogniz
     const client = new ProtocolFixture({ outcome: { items: [], turn: { status: 'failed', error: failure } } });
     await assert.rejects(client.run({ prompt: 'Describe', schema: { type: 'object' } }), { message: expected });
   }
+});
+
+test('Codex inherits the service environment without API routes or Claude credentials', () => {
+  const env = codexEnvironment({ HOME: '/fixture', CODEX_HOME: '/fixture/.codex', OPENAI_API_KEY: 'secret',
+    OPENAI_BASE_URL: 'gateway', ANTHROPIC_API_KEY: 'secret', ANTHROPIC_AUTH_TOKEN: 'secret', CLAUDE_CODE_OAUTH_TOKEN: 'secret' });
+  assert.deepEqual(env, { HOME: '/fixture', CODEX_HOME: '/fixture/.codex' });
 });

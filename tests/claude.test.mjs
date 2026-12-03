@@ -43,6 +43,9 @@ test('Claude discovers lazily with an idle prompt and restricted subscription en
     CRITTER_PASSCODE: 'secret', CLAUDE_CONFIG_DIR: '/wrong' }), {
     HOME: '/fixture', PATH: '/bin', CLAUDE_AGENT_SDK_CLIENT_APP: 'critter-generator/1.0',
   });
+  assert.equal(claudeEnvironment({ HOME: '/fixture', CLAUDE_CODE_OAUTH_TOKEN: 'shared' }).CLAUDE_CODE_OAUTH_TOKEN, 'shared');
+  // The shared token is safe in the CLI's environment only while the session has no tools.
+  assert.deepEqual(options.tools, []);
 });
 
 test('Claude returns structured output, reads a PNG reference, and reports the session id', async t => {

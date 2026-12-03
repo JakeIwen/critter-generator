@@ -11,9 +11,13 @@ import { modelFailure, missingPortrait } from './model-refusals.mjs';
 import { safeError } from './safe-error.mjs';
 
 const RUNAWAY_WHITESPACE = 400;
-const CODEX_REMOVED_ENVIRONMENT = ['OPENAI_API_KEY', 'OPENAI_BASE_URL', 'OPENAI_ORG_ID', 'OPENAI_PROJECT_ID'];
+const CODEX_REMOVED_ENVIRONMENT = ['OPENAI_API_KEY', 'OPENAI_BASE_URL', 'OPENAI_ORG_ID', 'OPENAI_PROJECT_ID',
+  'ANTHROPIC_API_KEY', 'ANTHROPIC_AUTH_TOKEN', 'CLAUDE_CODE_OAUTH_TOKEN'];
 
-/** Codex inherits the service environment minus API-billing routes, so it stays on the ChatGPT sign-in. */
+/**
+ * Codex inherits the service environment minus API-billing routes, so it stays on the ChatGPT sign-in,
+ * and minus Claude credentials, which only the tool-less Claude CLI receives.
+ */
 export function codexEnvironment(source = process.env) {
   const env = { ...source };
   for (const key of CODEX_REMOVED_ENVIRONMENT) delete env[key];

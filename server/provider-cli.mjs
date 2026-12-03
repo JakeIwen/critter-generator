@@ -3,7 +3,10 @@ import { createRequire } from 'node:module';
 import path from 'node:path';
 
 const require = createRequire(import.meta.url);
-const ENVIRONMENT_NAMES = ['HOME', 'USER', 'LOGNAME', 'PATH', 'LANG', 'LC_ALL', 'SHELL'];
+// CLAUDE_CODE_OAUTH_TOKEN is the host's shared year-long subscription token (lionfeather-edge
+// `claude_token`); the CLI prefers it over the per-user login. Safe to pass only because
+// claudeOptions gives the CLI no tools, so nothing in the session can read its environment.
+const ENVIRONMENT_NAMES = ['HOME', 'USER', 'LOGNAME', 'PATH', 'LANG', 'LC_ALL', 'SHELL', 'CLAUDE_CODE_OAUTH_TOKEN'];
 
 export function claudeEnvironment(source = process.env) {
   return { ...Object.fromEntries(ENVIRONMENT_NAMES.filter(key => source[key] !== undefined).map(key => [key, source[key]])),
