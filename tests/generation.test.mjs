@@ -331,6 +331,18 @@ test('text-only portrait and design refusals become plain messages instead of mi
   });
 });
 
+test('provider diagnostics saved in traces have credentials redacted and keep the rest', async t => {
+  const failure = { message: 'CLI exited: token sk-ant-oat01-fixture rejected', codexErrorInfo: 'other',
+    additionalDetails: 'Authorization: Bearer fixture-bearer then retry later.', errors: ['sk-fixture-key', 'plain detail'] };
+  const { get, post } = await isolatedGenerationServer(t, { outcome: { stage: 'image',
+    items: [{ type: 'agentMessage', text: 'reply' }], turn: { status: 'failed', error: failure } } });
+  const job = await post('/api/generate', legacySettings);
+  const trace = await get(`/api/jobs/${job.id}/trace`), step = trace.steps.find(step => step.stage === 'image');
+  assert.deepEqual(step.providerError, { message: 'CLI exited: token [redacted] rejected', codexErrorInfo: 'other',
+    additionalDetails: 'Authorization: Bearer [redacted] then retry later.', errors: ['[redacted]', 'plain detail'] });
+  assert.doesNotMatch(JSON.stringify(trace), /fixture-bearer|sk-ant-oat01-fixture|sk-fixture-key/);
+});
+
 test('policy-failed turns keep structured errors and replies in the trace even without a successful result', async t => {
   const failure = { message: 'Request could not be completed.', codexErrorInfo: 'misalignmentPolicyViolation',
     additionalDetails: 'Original policy detail.', misalignment: null };

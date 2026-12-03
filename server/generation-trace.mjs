@@ -5,7 +5,7 @@ import { mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { GENERATION_PROMPT_VERSION } from '../shared/generation-options.mjs';
 import { failureReason } from './model-refusals.mjs';
-import { safeError } from './safe-error.mjs';
+import { redactCredentials, safeError } from './safe-error.mjs';
 
 // Trace versions are a durable format contract, not a runtime preference.
 export const TRACE_VERSION = 1;
@@ -85,7 +85,7 @@ export class GenerationTrace {
     } catch (error) {
       Object.assign(step, { status: 'failed', error: safeError(error), errorCode: error.code ?? null });
       if (error.providerResponse) Object.assign(step, { responseText: error.providerResponse.text,
-        providerError: error.providerResponse.failure, images: imageMetadata(error.providerResponse.images) });
+        providerError: redactCredentials(error.providerResponse.failure), images: imageMetadata(error.providerResponse.images) });
       throw error;
     } finally {
       step.finishedAt = new Date().toISOString();

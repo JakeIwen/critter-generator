@@ -44,8 +44,6 @@ test('Claude discovers lazily with an idle prompt and restricted subscription en
     HOME: '/fixture', PATH: '/bin', CLAUDE_AGENT_SDK_CLIENT_APP: 'critter-generator/1.0',
   });
   assert.equal(claudeEnvironment({ HOME: '/fixture', CLAUDE_CODE_OAUTH_TOKEN: 'shared' }).CLAUDE_CODE_OAUTH_TOKEN, 'shared');
-  // The shared token is safe in the CLI's environment only while the session has no tools.
-  assert.deepEqual(options.tools, []);
 });
 
 test('Claude returns structured output, reads a PNG reference, and reports the session id', async t => {
@@ -67,6 +65,8 @@ test('Claude returns structured output, reads a PNG reference, and reports the s
   assert.equal(calls[1].options.model, 'fable'); assert.equal(calls[1].options.effort, 'max');
   assert.deepEqual(calls[1].options.outputFormat, { type: 'json_schema', schema });
   assert.equal(calls[1].options.systemPrompt, GENERATION_INSTRUCTIONS); assert.equal(calls[1].options.maxTurns, 3);
+  // The shared subscription token is safe in the CLI's environment only while sessions have no tools.
+  assert.deepEqual(calls[1].options.tools, []);
 });
 
 test('Claude falls back to assistant text but never treats error results as a specimen', async () => {
