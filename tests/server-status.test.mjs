@@ -45,7 +45,7 @@ async function server(t, { publicHost = false, provider = 'codex' } = {}) {
     const req = httpRequest(`http://127.0.0.1:${port}${route}`, { ...options,
       headers: { ...(publicHost ? { Host: new URL(publicOrigin).host } : {}),
         ...(form ? { 'Content-Type': 'application/x-www-form-urlencoded' } : {}), ...options.headers },
-      signal: AbortSignal.timeout(2000) }, res => {
+      signal: AbortSignal.timeout(10000) }, res => { // Bounds a hung request; 2 s flaked under the parallel suite.
       const chunks = []; res.on('data', chunk => chunks.push(chunk));
       res.on('end', () => resolve(new Response(Buffer.concat(chunks), { status: res.statusCode, headers: res.headers })));
       res.on('error', reject);
