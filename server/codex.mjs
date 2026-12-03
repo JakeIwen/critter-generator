@@ -11,6 +11,14 @@ import { modelFailure, missingPortrait } from './model-refusals.mjs';
 import { safeError } from './safe-error.mjs';
 
 const RUNAWAY_WHITESPACE = 400;
+const CODEX_REMOVED_ENVIRONMENT = ['OPENAI_API_KEY', 'OPENAI_BASE_URL', 'OPENAI_ORG_ID', 'OPENAI_PROJECT_ID'];
+
+/** Codex inherits the service environment minus API-billing routes, so it stays on the ChatGPT sign-in. */
+export function codexEnvironment(source = process.env) {
+  const env = { ...source };
+  for (const key of CODEX_REMOVED_ENVIRONMENT) delete env[key];
+  return env;
+}
 
 export class Codex {
   constructor(cwd, { getSettings = () => DEFAULT_APP_SETTINGS } = {}) {
@@ -38,8 +46,7 @@ export class Codex {
     return this.connecting;
   }
   async open() {
-    const env = { ...process.env };
-    for (const key of ['OPENAI_API_KEY', 'OPENAI_BASE_URL', 'OPENAI_ORG_ID', 'OPENAI_PROJECT_ID']) delete env[key];
+    const env = codexEnvironment();
     this.child = spawn('codex', ['app-server', '--stdio', '-c', 'analytics.enabled=false', '-c', 'model_provider="openai"'],
       { cwd: this.cwd, env, stdio: ['pipe', 'pipe', 'pipe'] });
     this.child.stderr.on('data', () => {}); // Never expose raw CLI diagnostics or credentials.
